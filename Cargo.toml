@@ -1,0 +1,17 @@
+[workspace]
+members = ["crates/wetype-core", "crates/wetype"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+wetype-core = { path = "crates/wetype-core" }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

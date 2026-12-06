@@ -1,0 +1,8 @@
+[package]
+name = "wetype-core"
+description = "拆字辅助码的匹配与拼音跟踪，不依赖任何界面或平台接口。"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
