@@ -1,0 +1,20 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+      - run: mise run build
+      - run: ditto -c -k --keepParent build/WeTypeTab.app build/WeTypeTab.zip
+      - run: gh release create "$GITHUB_REF_NAME" build/WeTypeTab.zip --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

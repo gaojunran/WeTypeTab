@@ -1,0 +1,32 @@
+[env]
+APP = "build/WeTypeTab.app"
+
+[tasks.build]
+description = "Build a universal WeTypeTab.app (ad-hoc signed)"
+run = """
+set -e
+rm -rf "$APP" && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+for arch in arm64 x86_64; do
+  swiftc -O -target "$arch-apple-macosx13.0" Sources/*.swift -o "build/WeTypeTab-$arch"
+done
+lipo -create build/WeTypeTab-arm64 build/WeTypeTab-x86_64 -output "$APP/Contents/MacOS/WeTypeTab"
+cp Info.plist "$APP/Contents/"
+cp Resources/* "$APP/Contents/Resources/"
+codesign --force --sign - "$APP"
+"""
+
+[tasks.run]
+description = "Build and run in the foreground"
+depends = ["build"]
+run = "$APP/Contents/MacOS/WeTypeTab"
+
+[tasks.install]
+description = "Copy the app to ~/Applications"
+depends = ["build"]
+run = "rm -rf ~/Applications/WeTypeTab.app && mkdir -p ~/Applications && cp -R \"$APP\" ~/Applications/"
+
+[tasks.format]
+run = "swift format --in-place --recursive Sources"
+
+[tasks.lint]
+run = "swift format lint --strict --recursive Sources"
