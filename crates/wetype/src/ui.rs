@@ -65,7 +65,7 @@ fn bar(Overlay { aux, items, .. }: Overlay) -> impl IntoElement {
                 .bg(if first { GREEN } else { AdaptiveColor::TRANSPARENT })
                 .child(label(
                     format!("{}", index + 1),
-                    if first { AdaptiveColor::rgb(0xD9FFFFFF, 0xD9FFFFFF) } else { secondary },
+                    if first { AdaptiveColor::new(rgba(0xFFFFFFD9), rgba(0xFFFFFFD9)) } else { secondary },
                     13.0,
                 ))
                 .child(label(

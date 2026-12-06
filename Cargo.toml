@@ -1,5 +1,7 @@
 [workspace]
 members = ["crates/wetype-core", "crates/wetype"]
+# 在 Linux 上只有核心库能编译；不带 -p 的 cargo 命令只作用于它
+default-members = ["crates/wetype-core"]
 resolver = "3"
 
 [workspace.package]

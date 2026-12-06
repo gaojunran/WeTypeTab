@@ -1,5 +1,8 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+compile_error!("WeTypeTab 只支持 macOS 和 Windows；其他平台只能测试 wetype-core");
+
 mod platform;
 mod ui;
 
@@ -15,7 +18,12 @@ use nsh_platform_windows as nsh;
 const CAPABILITIES: &str = r#"{ "windows": { "overlay": true }, "application": true }"#;
 
 fn main() -> std::process::ExitCode {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    // Windows 的 GUI 程序没有控制台，日志写到临时目录
+    let log = std::env::temp_dir().join("WeTypeTab.log");
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
+        .target(env_logger::Target::Pipe(Box::new(std::fs::File::create(&log).expect("create log file"))))
+        .init();
+    eprintln!("log: {}", log.display());
     let scheme = platform::scheme();
     log::info!("scheme: {scheme:?}");
     let (overlay, receiver) = watch::channel(None);

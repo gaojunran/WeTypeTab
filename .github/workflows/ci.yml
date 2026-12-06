@@ -7,9 +7,20 @@ on:
 
 jobs:
   build:
-    runs-on: macos-15
+    strategy:
+      matrix:
+        include:
+          - os: macos-15
+            build: build-macos
+          - os: windows-latest
+            build: build-windows
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v2
       - run: mise run lint
-      - run: mise run build
+      - run: mise run test
+      - run: mise run ${{ matrix.build }}

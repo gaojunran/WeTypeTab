@@ -53,10 +53,6 @@ impl<P: Platform> Driver<P> {
         Arc::new(Driver { engine: Mutex::new(engine), platform, overlay })
     }
 
-    pub fn platform(&self) -> &P {
-        &self.platform
-    }
-
     /// 按键钩子收到一次按下（已排除自己发出的按键和带 ⌘ / Ctrl / Alt / Win 的组合键）。返回是否吞掉
     pub fn on_key(self: &Arc<Self>, key: Key) -> bool {
         let anchor = self.platform.candidate_window();

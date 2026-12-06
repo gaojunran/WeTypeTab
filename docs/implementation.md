@@ -1,38 +1,73 @@
 # 实现细节
 
-WeTypeTab 是一个独立的后台程序（`LSUIElement`），不注入微信输入法（WeType）进程。原因：WeType 启用了 hardened runtime 且无 `disable-library-validation`，进程内注入必须重签名其 app bundle，会破坏自动更新与签名相关能力。
+WeTypeTab 是一个独立的后台程序，不注入微信输入法（WeType）进程。原因：macOS 版 WeType 启用了 hardened runtime 且无 `disable-library-validation`，进程内注入必须重签名其 app bundle，会破坏自动更新与签名相关能力；Windows 版的候选窗由 Direct2D 自绘，没有可读的无障碍树，也读不到候选内容。
+
+因此 WeTypeTab 不读取 WeType 的候选，而是**自己根据拼音生成单字候选**，用拆字表筛选，选中后取消 WeType 的输入并直接输入该字。
+
+## 代码结构
+
+Rust workspace，界面用 [NSH](https://nsh.dev)（Native Shell）绘制：
+
+| 位置 | 内容 |
+|---|---|
+| `crates/wetype-core` | 与平台无关：字表与拆字表加载、辅助码匹配、小鹤换算、按键状态机。可在任意平台 `cargo test` |
+| `crates/wetype/src/platform/mod.rs` | 平台层与引擎的约定：`Platform` trait（取候选窗位置、上屏）和 `Driver`（加锁调用引擎，把浮窗内容写入 `watch` 通道） |
+| `crates/wetype/src/platform/macos.rs` | `CGEventTap` 拦截按键，AX 读候选窗位置，读 WeType 设置 |
+| `crates/wetype/src/platform/windows.rs` | `WH_KEYBOARD_LL` 拦截按键，按窗口类名取候选窗位置，`SendInput` 上屏 |
+| `crates/wetype/src/ui.rs` | NSH 浮窗（`overlay` 类型窗口）与托盘菜单，两端共用 |
+
+线程：按键钩子各自运行在独立线程（macOS 跑自己的 `CFRunLoop`，Windows 跑自己的消息循环），通过 `tokio::sync::watch` 把浮窗内容交给 NSH 的引擎线程；另有一个线程每 200ms 检查候选窗，被外部关闭时退出辅助码模式；上屏在临时线程中进行，不阻塞钩子。
 
 ## 流程
 
-1. **按键拦截**：`CGEventTap`（session 级）监听 `keyDown`。WeType 候选窗可见时按 `Tab` 进入辅助码模式，此后字母键被吞掉并写入辅助码缓冲区。自己模拟出的按键用 `eventSourceUserData` 打标记，避免被再次拦截。带 ⌘ / ⌃ / ⌥ 的组合键直接放行（如截图快捷键）。
-2. **读取候选**：通过 Accessibility API 读取 WeType 候选窗。
-   - 单行态：`AXWindow` 下交替排列的 `AXStaticText`（序号、候选）。
-   - 展开态（按 `=`）：`AXTable > AXRow > AXCell > [序号, 候选, …]`，约 9 行 × 6 列。只有高亮行带 `1`–`6` 序号，据此确定当前高亮行。
-   - 进入模式时若尚未展开，自动发送一次 `=`。展开有动画，需等窗口 frame 连续两次（间隔 30ms）一致后再读取，否则浮窗会定位到动画中途的位置并被候选窗遮住。
-3. **过滤**：只保留单字候选，按辅助码匹配（见下文），结果显示在候选窗上方的浮窗中。
-4. **上屏**：选中后，按目标所在行与当前高亮行的差值发送 `=` / `-` 移动高亮行，再发送对应列的数字键，由 WeType 自己完成上屏（保留其词频学习等逻辑）。
-5. **退出**：`Esc` / `Tab` / 删空辅助码 / 非字母键；另每 200ms 检查候选窗，候选窗被外部关闭时自动收起浮窗。
+1. **跟踪拼音**：钩子把字母键记入拼音串（不吞键，WeType 照常收到）。按键前候选窗不可见即视为新的输入，清空拼音串；退格删除末尾字母；其他键清空。
+2. **进入辅助码模式**：候选窗可见、且拼音串**恰好是一个音节**时按 `Tab` 进入（全拼下为合法音节，小鹤下为两键编码）。多音节时 `Tab` 照常交给 WeType。
+3. **生成候选**：查字表得到该音节的所有单字，按字频降序。
+4. **过滤**：辅助码模式下字母键被吞掉并写入辅助码，候选按拆字表筛选，前 9 个显示在候选窗上方的浮窗中。
+5. **上屏**：`1`–`9` / 空格选中后，先发送 `Esc` 取消 WeType 的输入，等待 30ms，再以 Unicode 按键事件输入该字（macOS：`CGEventKeyboardSetUnicodeString`；Windows：`KEYEVENTF_UNICODE`）。自己发出的按键带标记（macOS 写入 `eventSourceUserData`，Windows 写入 `dwExtraInfo`，值均为 `0x57545244`），钩子据此放行。
+6. **退出**：`Esc` / `Tab` / 删空辅助码 / 其他键（其他键同时放行给应用）；候选窗被外部关闭时自动收起浮窗。
 
-## 拆字与匹配
+带 ⌘ / Ctrl / Alt / Win 的组合键始终放行（如截图快捷键）。
+
+## 拆字、字表与匹配
 
 - 拆字表：`Resources/radical_pinyin.dict.yaml`，来自 [mirtlecn/rime-radical-pinyin](https://github.com/mirtlecn/rime-radical-pinyin)（commit `87e73d7`），每行一种拆法，如 `浚	shui'qun`，同一字可有多种拆法。
+- 字表：`Resources/pinyin_8105.dict.yaml`，来自 [iDvel/rime-ice](https://github.com/iDvel/rime-ice) 的 `cn_dicts/8105.dict.yaml`（commit `75e6572`），《通用规范汉字表》8105 字，字频来自 25 亿字语料。多音字每个读音一行。
+- 两份词典都在编译时嵌入程序。
 - 每个部件可用的输入：拼音首字母、拼音全拼；小鹤双拼方案下另加双拼首键（`sh → u`）与双拼编码（`shui → uv`）。
-- 匹配：对每种拆法逐部件递归，每个部件可消耗一个首字母或其完整拼写，辅助码是任一组合的前缀即命中。
+- 匹配：对每种拆法逐部件递归，每个部件可消耗一个首字母或其完整拼写，辅助码是任一组合的前缀即命中。没有拆法的字只在辅助码为空时显示。
 - 小鹤换算：声母 `zh/ch/sh → v/i/u`，韵母查表；零声母音节：单字母双写（`a → aa`）、两字母保持原样（`ai`）、三字母及以上为首字母 + 韵母键（`ang → ah`）。
+
+## 候选窗位置
+
+- **macOS**：按 bundle id `com.tencent.inputmethod.wetype` 找到 WeType 进程，读其第一个 `AXWindow` 的 `AXPosition` / `AXSize`。窗口存在即视为候选窗可见。
+- **Windows**：WeType（3.0.3.11）的候选窗是 `wetype_renderer.exe` 的顶层窗口，类名 `WeType.NativeCandidate.Direct2D.v2`，空闲时隐藏、输入时可见。用 `FindWindowW` + `IsWindowVisible` + `GetWindowRect` 取得，再按 `GetDpiForWindow` 把物理像素换算成逻辑点。混合 DPI 的多显示器下位置可能有偏差。
 
 ## 读取 WeType 设置
 
-WeType 的设置保存在 MMKV 文件 `~/Library/Application Support/WeType/mmkv/wetype.settings`。文件前 4 字节为有效数据长度，之后为 `key 长度 + key + value 长度 + value` 序列，同名 key 以最后一次写入为准。
-
-- `InputScheme`：`1` 表示双拼。
-- `ShuangpinScheme`：`3` 表示小鹤。该映射由二进制中枚举名的声明顺序（`newCentury, naturecode, sougou, microsoft, xiaohe, …`）推断得出，未覆盖所有方案验证。
+- **macOS**：设置保存在 MMKV 文件 `~/Library/Application Support/WeType/mmkv/wetype.settings`。文件前 4 字节为有效数据长度，之后为 `key 长度 + key + value 长度 + value` 序列，同名 key 以最后一次写入为准。
+  - `InputScheme`：`1` 表示双拼。
+  - `ShuangpinScheme`：`3` 表示小鹤。该映射由二进制中枚举名的声明顺序（`newCentury, naturecode, sougou, microsoft, xiaohe, …`）推断得出，未覆盖所有方案验证。
+- **Windows**：设置位置未知（不在 `%APPDATA%\Tencent\WeType\MMKV`，可能在 `%USERPROFILE%\AppData\LocalLow\Tencent\WeType\ServerKvDir` 的 LevelDB 中，未验证），目前固定按全拼处理。
 
 ## 浮窗样式
 
-仿 WeType 候选条：圆角底板 + 细边框，首选项为绿色胶囊。绿色取自 WeType `Assets.car` 的 `bg03`（浅色 `#00B176`，深色 `#00A86F`），跟随系统深浅色。窗口层级为 `popUpMenu`，并设置 `hidesOnDeactivate = false`，截图时不消失。
+仿 WeType 候选条：圆角底板 + 细边框，首选项为绿色胶囊。绿色取自 WeType `Assets.car` 的 `bg03`（浅色 `#00B176`，深色 `#00A86F`），跟随系统深浅色。窗口为 NSH 的 `overlay` 类型：透明、点击穿透、不抢焦点、位于任务栏 / Dock 之上，需要在 capabilities 中声明 `windows.overlay`。宽度随内容变化（`sizeToContent: width`）。
+
+程序常驻托盘（macOS 菜单栏），菜单中可退出。日志写入系统临时目录的 `WeTypeTab.log`。
+
+## 构建
+
+- 工具链由 `rust-toolchain.toml` 固定（NSH 0.8.1 要求 Rust 1.97+）。
+- macOS：`mise run build-macos`，产出 universal 的 `build/WeTypeTab.app`（需 macOS 14+，NSH 的要求）。
+- Windows：在 Windows 上 `mise run build-windows`（MSVC）；或在 Linux 上安装 [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) 后 `mise run cross-windows`（`x86_64-pc-windows-gnullvm`，NSH 官方的 Windows 发行版同样用此目标）。
+- Linux 上只能编译和测试 `wetype-core`（workspace 的默认成员）。
 
 ## 已知限制
 
-- 只能筛选展开网格中可见的候选（约 50 个），更靠后的字暂不支持。
-- 依赖 WeType 候选窗的 AX 结构与 `=` / `-` 行移动行为，WeType 改版后可能失效。
-- 双拼仅支持小鹤。
+- 只在只输入了一个音节时生效；多音节输入时 `Tab` 交给 WeType。
+- 上屏不经过 WeType，因此不会进入其词频学习；WeType 纠错、模糊音后的拼音与 WeTypeTab 跟踪到的拼音可能不一致。
+- 不支持在拼音串中用方向键移动光标后再编辑。
+- 依赖 WeType 候选窗的 AX 结构（macOS）与窗口类名（Windows），WeType 改版后可能失效。
+- 双拼仅支持小鹤，且仅 macOS 能自动识别。
+- 程序未签名：Windows 开启「智能应用控制」时会被阻止运行。
