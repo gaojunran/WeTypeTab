@@ -8,13 +8,42 @@ permissions:
   contents: write
 
 jobs:
-  release:
-    runs-on: macos-15
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: macos-15
+            build: build-macos
+            artifact: build/WeTypeTab.app
+            zip: WeTypeTab-macOS.zip
+          - os: windows-latest
+            build: build-windows
+            artifact: target/x86_64-pc-windows-msvc/release/WeTypeTab.exe
+            zip: WeTypeTab-Windows.zip
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v2
-      - run: mise run build
-      - run: ditto -c -k --keepParent build/WeTypeTab.app build/WeTypeTab.zip
-      - run: gh release create "$GITHUB_REF_NAME" build/WeTypeTab.zip --generate-notes
+      - run: mise run ${{ matrix.build }}
+      - if: runner.os == 'macOS'
+        run: ditto -c -k --keepParent "${{ matrix.artifact }}" "${{ matrix.zip }}"
+      - if: runner.os == 'Windows'
+        run: 7z a "${{ matrix.zip }}" "${{ matrix.artifact }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ runner.os }}
+          path: ${{ matrix.zip }}
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - run: gh release create "$GITHUB_REF_NAME" WeTypeTab-*.zip --generate-notes --repo "$GITHUB_REPOSITORY"
         env:
           GH_TOKEN: ${{ github.token }}

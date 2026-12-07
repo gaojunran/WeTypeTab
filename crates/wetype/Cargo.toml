@@ -1,0 +1,70 @@
+[package]
+name = "wetype"
+description = "WeTypeTab：给微信输入法加上 Tab 拆字辅助码（macOS / Windows）。"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "WeTypeTab"
+path = "src/main.rs"
+
+[dependencies]
+wetype-core.workspace = true
+nsh-core = "0.8.1"
+tokio = { version = "1", default-features = false, features = ["sync"] }
+log = "0.4"
+env_logger = "0.11"
+
+# 仅由 Windows 平台层（src/platform/windows.rs）维护
+[target.'cfg(target_os = "windows")'.dependencies]
+nsh-platform-windows = { version = "0.8.1", default-features = false }
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Accessibility",
+  "Win32_System_Com",
+  "Win32_System_Ole",
+  "Win32_System_Variant",
+] }
+
+# 仅由 macOS 平台层（src/platform/macos.rs）维护
+[target.'cfg(target_os = "macos")'.dependencies]
+nsh-platform-macos = { version = "0.8.1", default-features = false }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "libc",
+  "NSRunningApplication",
+  "NSWorkspace",
+] }
+objc2-application-services = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "libc",
+  "HIServices",
+  "AXUIElement",
+  "AXValue",
+  "AXError",
+] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "CFArray",
+  "CFCGTypes",
+  "CFDictionary",
+  "CFMachPort",
+  "CFNumber",
+  "CFRunLoop",
+  "CFString",
+] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "CGEvent",
+  "CGEventTypes",
+  "CGRemoteOperation",
+] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "NSArray",
+  "NSString",
+] }

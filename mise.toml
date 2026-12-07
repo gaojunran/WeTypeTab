@@ -1,32 +1,51 @@
 [env]
 APP = "build/WeTypeTab.app"
 
-[tasks.build]
-description = "Build a universal WeTypeTab.app (ad-hoc signed)"
+[tasks.test]
+description = "Run unit tests of the platform-independent core"
+run = "cargo test -p wetype-core"
+
+[tasks.lint]
+description = "Lint everything; on Linux only wetype-core can be built"
+run = """
+cargo fmt --all --check
+if [ "$(uname -s)" = Linux ]; then
+  cargo clippy -p wetype-core --all-targets -- -D warnings
+else
+  cargo clippy --workspace --all-targets -- -D warnings
+fi
+"""
+run_windows = """
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+"""
+
+[tasks.format]
+run = "cargo fmt"
+
+[tasks.build-macos]
+description = "Build a universal WeTypeTab.app (ad-hoc signed); run on macOS"
 run = """
 set -e
-rm -rf "$APP" && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-for arch in arm64 x86_64; do
-  swiftc -O -target "$arch-apple-macosx13.0" Sources/*.swift -o "build/WeTypeTab-$arch"
+for target in aarch64-apple-darwin x86_64-apple-darwin; do
+  cargo build --release -p wetype --target "$target"
 done
-lipo -create build/WeTypeTab-arm64 build/WeTypeTab-x86_64 -output "$APP/Contents/MacOS/WeTypeTab"
+rm -rf "$APP" && mkdir -p "$APP/Contents/MacOS"
+lipo -create target/{aarch64,x86_64}-apple-darwin/release/WeTypeTab -output "$APP/Contents/MacOS/WeTypeTab"
 cp Info.plist "$APP/Contents/"
-cp Resources/* "$APP/Contents/Resources/"
 codesign --force --sign - "$APP"
 """
 
+[tasks.build-windows]
+description = "Build the Windows executable; run on Windows (MSVC)"
+run = "cargo build --release -p wetype --target x86_64-pc-windows-msvc"
+
+[tasks.cross-windows]
+description = "Cross-build the Windows executable from Linux with llvm-mingw (x86_64-w64-mingw32-clang on PATH)"
+env = { CC_x86_64_pc_windows_gnullvm = "x86_64-w64-mingw32-clang", AR_x86_64_pc_windows_gnullvm = "llvm-ar" }
+run = "cargo build --release -p wetype --target x86_64-pc-windows-gnullvm"
+
 [tasks.run]
-description = "Build and run in the foreground"
-depends = ["build"]
-run = "$APP/Contents/MacOS/WeTypeTab"
-
-[tasks.install]
-description = "Copy the app to ~/Applications"
-depends = ["build"]
-run = "rm -rf ~/Applications/WeTypeTab.app && mkdir -p ~/Applications && cp -R \"$APP\" ~/Applications/"
-
-[tasks.format]
-run = "swift format --in-place --recursive Sources"
-
-[tasks.lint]
-run = "swift format lint --strict --recursive Sources"
+description = "Run in the foreground with logs"
+env = { RUST_LOG = "WeTypeTab=debug,info" }
+run = "cargo run -p wetype"
