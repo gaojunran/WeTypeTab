@@ -15,6 +15,10 @@ else
   cargo clippy --workspace --all-targets -- -D warnings
 fi
 """
+run_windows = """
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+"""
 
 [tasks.format]
 run = "cargo fmt"
@@ -33,20 +37,15 @@ codesign --force --sign - "$APP"
 """
 
 [tasks.build-windows]
-description = "Build build/WeTypeTab.exe; run on Windows (MSVC)"
-run = """
-cargo build --release -p wetype --target x86_64-pc-windows-msvc
-mkdir -p build && cp target/x86_64-pc-windows-msvc/release/WeTypeTab.exe build/
-"""
+description = "Build the Windows executable; run on Windows (MSVC)"
+run = "cargo build --release -p wetype --target x86_64-pc-windows-msvc"
 
 [tasks.cross-windows]
-description = "Cross-build build/WeTypeTab.exe from Linux with llvm-mingw (x86_64-w64-mingw32-clang on PATH)"
+description = "Cross-build the Windows executable from Linux with llvm-mingw (x86_64-w64-mingw32-clang on PATH)"
 env = { CC_x86_64_pc_windows_gnullvm = "x86_64-w64-mingw32-clang", AR_x86_64_pc_windows_gnullvm = "llvm-ar" }
-run = """
-cargo build --release -p wetype --target x86_64-pc-windows-gnullvm
-mkdir -p build && cp target/x86_64-pc-windows-gnullvm/release/WeTypeTab.exe build/
-"""
+run = "cargo build --release -p wetype --target x86_64-pc-windows-gnullvm"
 
 [tasks.run]
 description = "Run in the foreground with logs"
-run = "RUST_LOG=wetype=debug,info cargo run -p wetype"
+env = { RUST_LOG = "WeTypeTab=debug,info" }
+run = "cargo run -p wetype"

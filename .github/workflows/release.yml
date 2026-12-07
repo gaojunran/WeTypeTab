@@ -14,8 +14,12 @@ jobs:
         include:
           - os: macos-15
             build: build-macos
+            artifact: build/WeTypeTab.app
+            zip: WeTypeTab-macOS.zip
           - os: windows-latest
             build: build-windows
+            artifact: target/x86_64-pc-windows-msvc/release/WeTypeTab.exe
+            zip: WeTypeTab-Windows.zip
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -25,13 +29,13 @@ jobs:
       - uses: jdx/mise-action@v2
       - run: mise run ${{ matrix.build }}
       - if: runner.os == 'macOS'
-        run: ditto -c -k --keepParent build/WeTypeTab.app build/WeTypeTab-macOS.zip
+        run: ditto -c -k --keepParent "${{ matrix.artifact }}" "${{ matrix.zip }}"
       - if: runner.os == 'Windows'
-        run: 7z a build/WeTypeTab-Windows.zip ./build/WeTypeTab.exe
+        run: 7z a "${{ matrix.zip }}" "${{ matrix.artifact }}"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ runner.os }}
-          path: build/WeTypeTab-*.zip
+          path: ${{ matrix.zip }}
 
   release:
     needs: build
