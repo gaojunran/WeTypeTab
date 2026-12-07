@@ -40,9 +40,12 @@ pub struct Overlay {
 pub trait Platform: Send + Sync + 'static {
     /// 输入法候选窗可见时返回其位置；在按键钩子里同步调用，必须很快
     fn candidate_window(&self) -> Option<Rect>;
+    /// 焦点输入框里光标前的文本（含输入法正在组字的拼音）。只在按 Tab 时在钩子里调用，需要超时保护
+    fn text_before_caret(&self) -> Option<String>;
     /// 取消输入法当前的输入，再把 `text` 输入到当前应用。在独立线程上调用，可阻塞；
     /// 发出的按键必须带标记，让自己的钩子忽略
-    fn commit(&self, text: &str);
+    fn cancel_composition(&self);
+    fn type_text(&self, text: &str);
 }
 
 pub struct Driver<P> {
@@ -58,10 +61,22 @@ impl<P: Platform> Driver<P> {
 
     /// 按键钩子收到一次按下（已排除自己发出的按键和带 ⌘ / Ctrl / Alt / Win 的组合键）。返回是否吞掉
     pub fn on_key(self: &Arc<Self>, key: Key) -> bool {
-        let anchor = self.platform.candidate_window();
         let mut engine = self.engine.lock().unwrap();
-        let outcome = engine.handle(key, anchor.is_some());
-        log::debug!("key {key:?} typed {:?} anchor {anchor:?} -> {outcome:?}", engine.typed());
+        let active = engine.active();
+        // 未进入辅助码模式时只关心 Tab，其他键不碰 AX / UIA，保证打字不受影响
+        if !active && key != Key::Tab {
+            return false;
+        }
+        let anchor = self.platform.candidate_window();
+        let outcome = if active {
+            engine.handle(key)
+        } else {
+            let text = anchor.and_then(|_| self.platform.text_before_caret());
+            let outcome = text.as_deref().and_then(|text| engine.enter(text));
+            log::debug!("tab: anchor {anchor:?} text {text:?} -> entered {}", outcome.is_some());
+            outcome.unwrap_or_default()
+        };
+        log::debug!("key {key:?} -> {outcome:?}");
         drop(engine);
         match outcome.effect {
             Some(Effect::Show { chosen, aux, items, highlight }) => match anchor {
@@ -69,15 +84,28 @@ impl<P: Platform> Driver<P> {
                 None => None,
             },
             Some(Effect::Hide) => self.overlay.send_replace(None),
-            Some(Effect::Commit(text)) => {
+            Some(Effect::Commit { before, text }) => {
                 self.overlay.send_replace(None);
                 let driver = self.clone();
-                std::thread::spawn(move || driver.platform.commit(&text));
+                std::thread::spawn(move || driver.commit(&before, &text));
                 None
             }
             None => None,
         };
         outcome.swallow
+    }
+
+    /// 取消组字会把已在输入法里选好的字（如「辅助ma」里的「辅助」）一并丢掉：
+    /// 取消后再读一次光标前文本，`before` 多出来的部分就是它们，与选中的字一起上屏
+    fn commit(&self, before: &str, text: &str) {
+        self.platform.cancel_composition();
+        let after = self.platform.text_before_caret().unwrap_or_default();
+        let selected = before.strip_prefix(after.as_str()).unwrap_or_else(|| {
+            log::warn!("text after cancel {after:?} is not a prefix of {before:?}");
+            ""
+        });
+        log::info!("commit {selected:?} + {text:?}");
+        self.platform.type_text(&format!("{selected}{text}"));
     }
 
     /// 定时调用（约 200ms）：辅助码模式下候选窗被外部关闭（点击别处、切换应用）时收起浮窗

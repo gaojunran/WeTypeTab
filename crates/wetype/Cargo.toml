@@ -24,6 +24,10 @@ windows = { version = "0.62", features = [
   "Win32_UI_WindowsAndMessaging",
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_HiDpi",
+  "Win32_UI_Accessibility",
+  "Win32_System_Com",
+  "Win32_System_Ole",
+  "Win32_System_Variant",
 ] }
 
 # 仅由 macOS 平台层（src/platform/macos.rs）维护
@@ -33,6 +37,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
   "std",
   "libc",
   "NSRunningApplication",
+  "NSWorkspace",
 ] }
 objc2-application-services = { version = "0.3.2", default-features = false, features = [
   "std",

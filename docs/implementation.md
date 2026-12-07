@@ -10,21 +10,21 @@ Rust workspace，界面用 [NSH](https://nsh.dev)（Native Shell）绘制：
 
 | 位置 | 内容 |
 |---|---|
-| `crates/wetype-core` | 与平台无关：字表与拆字表加载、辅助码匹配、小鹤换算、按键状态机。可在任意平台 `cargo test` |
-| `crates/wetype/src/platform/mod.rs` | 平台层与引擎的约定：`Platform` trait（取候选窗位置、上屏）和 `Driver`（加锁调用引擎，把浮窗内容写入 `watch` 通道） |
-| `crates/wetype/src/platform/macos.rs` | `CGEventTap` 拦截按键，AX 读候选窗位置，读 WeType 设置 |
-| `crates/wetype/src/platform/windows.rs` | `WH_KEYBOARD_LL` 拦截按键，按窗口类名取候选窗位置，`SendInput` 上屏 |
+| `crates/wetype-core` | 与平台无关：字表与拆字表加载、辅助码匹配、小鹤换算、辅助码模式的按键状态机。可在任意平台 `cargo test` |
+| `crates/wetype/src/platform/mod.rs` | 平台层与引擎的约定：`Platform` trait（取候选窗位置、读光标前文本、取消组字、输入文本）和 `Driver`（加锁调用引擎、拼接上屏内容，把浮窗内容写入 `watch` 通道） |
+| `crates/wetype/src/platform/macos.rs` | `CGEventTap` 拦截按键，AX 读候选窗位置与焦点输入框文本，读 WeType 设置 |
+| `crates/wetype/src/platform/windows.rs` | `WH_KEYBOARD_LL` 拦截按键，按窗口类名取候选窗位置，UI Automation 读焦点输入框文本，`SendInput` 上屏 |
 | `crates/wetype/src/ui.rs` | NSH 浮窗（`overlay` 类型窗口）与托盘菜单，两端共用 |
 
 线程：按键钩子各自运行在独立线程（macOS 跑自己的 `CFRunLoop`，Windows 跑自己的消息循环），通过 `tokio::sync::watch` 把浮窗内容交给 NSH 的引擎线程；另有一个线程每 200ms 检查候选窗，被外部关闭时退出辅助码模式；上屏在临时线程中进行，不阻塞钩子。
 
 ## 流程
 
-1. **跟踪拼音**：钩子把字母键记入拼音串（不吞键，WeType 照常收到）。按键前候选窗不可见即视为新的输入，清空拼音串；退格删除末尾字母。数字、空格（WeType 据此选字）以及标点、回车、方向键等一律结束当前拼音串，之后的字母从头记录；Tab 时拼音串切不成音节（输入法纠错、模糊音、候选窗淡出中）也清空，避免一直失效。
-2. **进入辅助码模式**：候选窗可见、拼音串能切成音节时按 `Tab` 进入（全拼下取音节最少的切法，小鹤下每两键一个音节）。切不开或已停止跟踪时 `Tab` 照常交给 WeType。
+1. **读取组字**：不跟踪按键。WeType 把正在组字的内容直接写在应用的输入框里（如 `fu'vu'ma`，在 WeType 里选了「辅助」后为 `辅助ma`），因此按 `Tab` 时读一次焦点输入框里光标前的文本，取末尾连续的小写字母与 `'` 作为未选的拼音，其前的部分记为「前文」。未进入辅助码模式时，除 `Tab` 外的按键直接放行，不调用 AX / UIA。
+2. **进入辅助码模式**：候选窗可见、拼音能切成音节时按 `Tab` 进入。先按 WeType 的分隔符 `'` 分段，每段再自行切分（全拼取音节最少的切法，小鹤每两键一个音节），因此全拼连打的 `xianjun` 也能处理。读不到文本或切不开（如末尾半个音节 `xian'j`）时 `Tab` 照常交给 WeType。
 3. **生成候选**：查字表得到当前音节的所有单字，按字频降序。
 4. **过滤与导航**：辅助码模式下字母键被吞掉并写入当前音节的辅助码，候选按拆字表筛选，每页 9 个显示在候选窗上方的浮窗中，浮窗前面显示前面音节已选的字。方向键也被吞掉（不交给 WeType 的候选窗）：`←` / `→` 移动高亮，可跨页；`↑` / `↓` 翻页并高亮页首。修改辅助码或换到下个音节时高亮回到第一个。
-5. **选字与上屏**：空格选高亮的字，`1`–`9` 选当前页对应位置的字，然后进入下一个音节；最后一个音节选完后，先发送 `Esc` 取消 WeType 的输入，等待 30ms，再以 Unicode 按键事件输入全部已选的字（macOS：`CGEventKeyboardSetUnicodeString`；Windows：`KEYEVENTF_UNICODE`）。自己发出的按键带标记（macOS 写入 `eventSourceUserData`，Windows 写入 `dwExtraInfo`，值均为 `0x57545244`），钩子据此放行。
+5. **选字与上屏**：空格选高亮的字，`1`–`9` 选当前页对应位置的字，然后进入下一个音节；最后一个音节选完后，先发送 `Esc` 取消 WeType 的输入并等待 30ms。取消会把已在 WeType 里选好的字（如「辅助」）一并丢掉，所以再读一次光标前文本，「前文」比它多出的部分就是这些字，与已选的字一起以 Unicode 按键事件输入（macOS：`CGEventKeyboardSetUnicodeString`；Windows：`KEYEVENTF_UNICODE`）。自己发出的按键带标记（macOS 写入 `eventSourceUserData`，Windows 写入 `dwExtraInfo`，值均为 `0x57545244`），钩子据此放行。
 6. **回退与退出**：`Backspace` 先删辅助码，删空后退回上一个音节，都删空后退出；辅助码模式下 `Tab` 只收起浮窗（已选的音节保留），再按 `Tab` 重新展开；`Esc` / 其他键退出（其他键同时放行给应用）；浮窗收起时其他键也退出并放行；候选窗被外部关闭时自动收起浮窗。
 
 带 ⌘ / Ctrl / Alt / Win 的组合键始终放行，且不改变状态（不收起浮窗，如截图快捷键）。Windows 上修饰键（Ctrl、Alt、Shift、Win）自身按下时也单独放行：低级钩子收到它时 `GetAsyncKeyState` 还未更新，若当作普通键会先让浮窗收起；macOS 的修饰键只产生 `flagsChanged` 事件，不经过 KeyDown 钩子。
@@ -37,6 +37,11 @@ Rust workspace，界面用 [NSH](https://nsh.dev)（Native Shell）绘制：
 - 每个部件可用的输入：拼音首字母、拼音全拼；小鹤双拼方案下另加双拼首键（`sh → u`）与双拼编码（`shui → uv`）。
 - 匹配：对每种拆法逐部件递归，每个部件可消耗一个首字母或其完整拼写，辅助码是任一组合的前缀即命中。没有拆法的字只在辅助码为空时显示。
 - 小鹤换算：声母 `zh/ch/sh → v/i/u`，韵母查表；零声母音节：单字母双写（`a → aa`）、两字母保持原样（`ai`）、三字母及以上为首字母 + 韵母键（`ang → ah`）。
+
+## 读取光标前文本
+
+- **macOS**：取前台应用（`NSWorkspace.frontmostApplication`）的 `AXFocusedUIElement`，读 `AXValue` 与 `AXSelectedTextRange`，按 UTF-16 截到光标位置。系统级的 `AXFocusedUIElement` 在部分应用里读不到；`AXMarkedTextRange` 通常为空，所以只能从光标往前取拼音。消息超时设为 0.1 秒，目标应用卡住时不拖慢打字。
+- **Windows**：UI Automation 焦点元素的 `TextPattern`，把 `DocumentRange` 的终点移到选区起点，取其文本。COM 调用放在单独的工作线程，键盘钩子最多等待 150ms。
 
 ## 候选窗位置
 
@@ -65,9 +70,10 @@ Rust workspace，界面用 [NSH](https://nsh.dev)（Native Shell）绘制：
 
 ## 已知限制
 
-- 多音节时只能逐字选，没有词库；在 WeType 里已部分选字后 `Tab` 交给 WeType。
-- 上屏不经过 WeType，因此不会进入其词频学习；WeType 纠错、模糊音后的拼音与 WeTypeTab 跟踪到的拼音可能不一致。
-- 不支持在拼音串中用方向键移动光标后再编辑。
+- 多音节时只能逐字选，没有词库。
+- 上屏不经过 WeType，因此不会进入其词频学习。
+- 依赖应用通过 AX / UIA 暴露输入框文本与光标位置；不暴露的应用里 `Tab` 交给 WeType。
+- 拼音串中用方向键移动光标后，只取光标前的部分。
 - 依赖 WeType 候选窗的 AX 结构（macOS）与窗口类名（Windows），WeType 改版后可能失效。
 - 双拼仅支持小鹤，且仅 macOS 能自动识别。
 - 程序未签名：Windows 开启「智能应用控制」时会被阻止运行。

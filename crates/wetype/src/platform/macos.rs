@@ -7,12 +7,12 @@ use std::sync::{Arc, OnceLock, mpsc};
 use std::thread;
 use std::time::Duration;
 
-use objc2_app_kit::NSRunningApplication;
+use objc2_app_kit::{NSRunningApplication, NSWorkspace};
 use objc2_application_services::{
     AXError, AXIsProcessTrustedWithOptions, AXUIElement, AXValue, AXValueType, kAXTrustedCheckOptionPrompt,
 };
 use objc2_core_foundation::{
-    CFArray, CFBoolean, CFDictionary, CFMachPort, CFRetained, CFRunLoop, CFString, CFType, CGPoint, CGSize,
+    CFArray, CFBoolean, CFDictionary, CFMachPort, CFRange, CFRetained, CFRunLoop, CFString, CFType, CGPoint, CGSize,
     ConcreteType, kCFBooleanTrue, kCFRunLoopCommonModes,
 };
 use objc2_core_graphics::{
@@ -53,12 +53,18 @@ impl Platform for MacPlatform {
         candidate_window()
     }
 
-    fn commit(&self, text: &str) {
+    fn text_before_caret(&self) -> Option<String> {
+        text_before_caret()
+    }
+
+    fn cancel_composition(&self) {
         post_key(ESC_KEYCODE, None);
         thread::sleep(Duration::from_millis(30));
+    }
+
+    fn type_text(&self, text: &str) {
         let units: Vec<u16> = text.encode_utf16().collect();
         post_key(0, Some(&units));
-        log::info!("commit {text}");
     }
 }
 
@@ -225,6 +231,27 @@ fn candidate_window() -> Option<Rect> {
         }
     }
     Some(Rect { x: origin.x as f32, y: origin.y as f32, width: extent.width as f32, height: extent.height as f32 })
+}
+
+/// 前台应用焦点元素的 `AXValue` 中光标之前的部分。输入法正在组字的拼音也写在 `AXValue` 里
+/// （如 `辅助ma`、双拼的 `fu'vu'ma`），而 `AXMarkedTextRange` 通常为空，所以只能从光标往前取。
+/// 系统级的 `AXFocusedUIElement` 在部分应用里读不到，故从前台应用取
+/// 焦点元素。
+fn text_before_caret() -> Option<String> {
+    let pid = NSWorkspace::sharedWorkspace().frontmostApplication()?.processIdentifier();
+    let application = unsafe { AXUIElement::new_application(pid) };
+    // 钩子里同步调用，目标应用卡住时不能让打字跟着卡
+    unsafe { application.set_messaging_timeout(0.1) };
+    let focused: CFRetained<AXUIElement> = ax_attribute(&application, "AXFocusedUIElement")?;
+    let value: CFRetained<CFString> = ax_attribute(&focused, "AXValue")?;
+    let selection: CFRetained<AXValue> = ax_attribute(&focused, "AXSelectedTextRange")?;
+    let mut range = CFRange { location: 0, length: 0 };
+    if !unsafe { selection.value(AXValueType::CFRange, NonNull::from(&mut range).cast()) } {
+        return None;
+    }
+    // AX 的位置以 UTF-16 码元计
+    let units: Vec<u16> = value.to_string().encode_utf16().take(range.location.max(0) as usize).collect();
+    Some(String::from_utf16_lossy(&units))
 }
 
 fn ax_attribute<T: ConcreteType>(element: &AXUIElement, name: &'static str) -> Option<CFRetained<T>> {

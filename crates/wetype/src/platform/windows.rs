@@ -5,6 +5,11 @@ use std::time::Duration;
 use tokio::sync::watch;
 use wetype_core::{Engine, Key, Scheme};
 use windows::Win32::Foundation::{LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+use windows::Win32::UI::Accessibility::{
+    CUIAutomation, IUIAutomation, IUIAutomationTextPattern, TextPatternRangeEndpoint_End,
+    TextPatternRangeEndpoint_Start, UIA_TextPatternId,
+};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
@@ -24,6 +29,10 @@ const MARK: usize = 0x5754_5244;
 
 /// 钩子回调跑在安装钩子的线程上，只能通过全局变量拿到 `Driver`
 static DRIVER: OnceLock<Arc<Driver<WinPlatform>>> = OnceLock::new();
+
+/// UI Automation 工作线程的请求队列：每个请求带一个回复通道。
+/// UIA 是跨进程 COM 调用，不放在低级键盘钩子的线程里做，钩子只带超时地等结果
+static UIA: OnceLock<mpsc::Sender<mpsc::Sender<Option<String>>>> = OnceLock::new();
 
 struct WinPlatform;
 
@@ -153,7 +162,13 @@ impl Platform for WinPlatform {
         })
     }
 
-    fn commit(&self, text: &str) {
+    fn text_before_caret(&self) -> Option<String> {
+        let (reply, response) = mpsc::channel();
+        UIA.get_or_init(uia_worker).send(reply).ok()?;
+        response.recv_timeout(Duration::from_millis(150)).ok().flatten()
+    }
+
+    fn cancel_composition(&self) {
         let esc = [key(VK_ESCAPE.0, 0, KEYBD_EVENT_FLAGS::default()), key(VK_ESCAPE.0, 0, KEYEVENTF_KEYUP)];
         let sent = unsafe { SendInput(&esc, size_of::<INPUT>() as i32) };
         if sent < esc.len() as u32 {
@@ -161,7 +176,9 @@ impl Platform for WinPlatform {
         }
         // 等输入法处理完 Esc；若它仍拦截 Unicode 输入，退路是剪贴板 + Ctrl+V（未实现）
         std::thread::sleep(Duration::from_millis(30));
+    }
 
+    fn type_text(&self, text: &str) {
         let inputs: Vec<_> = text
             .encode_utf16()
             .flat_map(|unit| [key(0, unit, KEYEVENTF_UNICODE), key(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)])
@@ -170,7 +187,35 @@ impl Platform for WinPlatform {
         if sent < inputs.len() as u32 {
             log::warn!("SendInput 输入 {text:?}：只注入 {sent}/{} 个事件", inputs.len());
         }
-        log::info!("commit {text:?}");
+    }
+}
+
+fn uia_worker() -> mpsc::Sender<mpsc::Sender<Option<String>>> {
+    let (requests, receiver) = mpsc::channel::<mpsc::Sender<Option<String>>>();
+    std::thread::spawn(move || {
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let automation: Option<IUIAutomation> = unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }
+            .inspect_err(|err| log::error!("CoCreateInstance(CUIAutomation) 失败：{err}"))
+            .ok();
+        for reply in receiver {
+            let text = automation.as_ref().and_then(|automation| {
+                uia_text_before_caret(automation).inspect_err(|err| log::debug!("UIA 读光标前文本失败：{err}")).ok()
+            });
+            let _ = reply.send(text);
+        }
+    });
+    requests
+}
+
+/// 焦点控件 TextPattern 的文档范围，终点移到选区（光标）起点，即光标前的文本
+fn uia_text_before_caret(automation: &IUIAutomation) -> windows::core::Result<String> {
+    unsafe {
+        let pattern: IUIAutomationTextPattern =
+            automation.GetFocusedElement()?.GetCurrentPatternAs(UIA_TextPatternId)?;
+        let caret = pattern.GetSelection()?.GetElement(0)?;
+        let range = pattern.DocumentRange()?;
+        range.MoveEndpointByRange(TextPatternRangeEndpoint_End, &caret, TextPatternRangeEndpoint_Start)?;
+        Ok(range.GetText(-1)?.to_string())
     }
 }
 
