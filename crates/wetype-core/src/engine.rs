@@ -50,11 +50,13 @@ pub struct Engine {
     /// 拼音串已无法从按键推出，直到候选窗关闭
     typed: Option<String>,
     selection: Option<Selection>,
+    /// 按 Tab 临时收起浮窗（不清空已选的音节），再按 Tab 展开
+    collapsed: bool,
 }
 
 impl Engine {
     pub fn new(dict: Dict) -> Engine {
-        Engine { dict, typed: Some(String::new()), selection: None }
+        Engine { dict, typed: Some(String::new()), selection: None, collapsed: false }
     }
 
     pub fn active(&self) -> bool {
@@ -76,12 +78,14 @@ impl Engine {
         let items = self.matches(&selection.syllables[selection.chosen.len()], &selection.aux);
         let effect = Effect::Show { chosen: selection.chosen.iter().collect(), aux: selection.aux.clone(), items };
         self.selection = Some(selection);
+        self.collapsed = false;
         Outcome { swallow: true, effect: Some(effect) }
     }
 
     /// 退出辅助码模式（候选窗被外部关闭时也调用）
     pub fn exit(&mut self) -> Effect {
         self.selection = None;
+        self.collapsed = false;
         self.typed = Some(String::new());
         Effect::Hide
     }
@@ -89,13 +93,25 @@ impl Engine {
     /// `candidates_visible`：按下此键之前，输入法候选窗是否可见
     pub fn handle(&mut self, key: Key, candidates_visible: bool) -> Outcome {
         let Some(mut selection) = self.selection.take() else { return self.track(key, candidates_visible) };
+        // 收起时只有 Tab 会重新展开；其他键交给输入法，本次辅助码作废
+        if self.collapsed {
+            return match key {
+                Key::Tab => self.show(selection),
+                _ => Outcome { swallow: false, effect: Some(self.exit()) },
+            };
+        }
         match key {
             Key::Letter(letter) => {
                 selection.aux.push(letter);
                 self.show(selection)
             }
             Key::Backspace if selection.aux.pop().is_some() || selection.chosen.pop().is_some() => self.show(selection),
-            Key::Backspace | Key::Tab | Key::Esc => Outcome { swallow: true, effect: Some(self.exit()) },
+            Key::Tab => {
+                self.selection = Some(selection);
+                self.collapsed = true;
+                Outcome { swallow: true, effect: Some(Effect::Hide) }
+            }
+            Key::Backspace | Key::Esc => Outcome { swallow: true, effect: Some(self.exit()) },
             Key::Space | Key::Digit(_) => {
                 let index = if let Key::Digit(digit) = key { usize::from(digit) - 1 } else { 0 };
                 let syllable = &selection.syllables[selection.chosen.len()];
@@ -186,6 +202,28 @@ mod tests {
         assert_eq!(engine.handle(Key::Backspace, true), shown("", "", "先闲娴"), "退回上一个音节");
         engine.handle(Key::Space, true);
         assert_eq!(engine.handle(Key::Space, true), committed("先俊"));
+    }
+
+    #[test]
+    fn tab_toggles_overlay_without_losing_selection() {
+        let mut engine = engine();
+        typed(&mut engine, "xianjun");
+        engine.handle(Key::Tab, true);
+        engine.handle(Key::Digit(2), true);
+        assert_eq!(engine.handle(Key::Tab, true), Outcome { swallow: true, effect: Some(Effect::Hide) });
+        assert!(engine.active(), "收起时仍处于辅助码模式");
+        assert_eq!(engine.handle(Key::Tab, true), shown("闲", "", "俊浚"), "再按 Tab 展开，已选的字保留");
+        assert_eq!(engine.handle(Key::Letter('s'), true), shown("闲", "s", "浚"));
+    }
+
+    #[test]
+    fn other_key_while_collapsed_exits_and_passes_through() {
+        let mut engine = engine();
+        typed(&mut engine, "xian");
+        engine.handle(Key::Tab, true);
+        engine.handle(Key::Tab, true);
+        assert_eq!(engine.handle(Key::Digit(1), true), Outcome { swallow: false, effect: Some(Effect::Hide) });
+        assert!(!engine.active());
     }
 
     #[test]
