@@ -6,7 +6,15 @@ description = "Run unit tests of the platform-independent core"
 run = "cargo test -p wetype-core"
 
 [tasks.lint]
-run = ["cargo fmt --all --check", "cargo clippy --workspace --all-targets -- -D warnings"]
+description = "Lint everything; on Linux only wetype-core can be built"
+run = """
+cargo fmt --all --check
+if [ "$(uname -s)" = Linux ]; then
+  cargo clippy -p wetype-core --all-targets -- -D warnings
+else
+  cargo clippy --workspace --all-targets -- -D warnings
+fi
+"""
 
 [tasks.format]
 run = "cargo fmt"
