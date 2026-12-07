@@ -27,7 +27,7 @@ Rust workspace，界面用 [NSH](https://nsh.dev)（Native Shell）绘制：
 5. **选字与上屏**：`1`–`9` / 空格为当前音节选字，然后进入下一个音节；最后一个音节选完后，先发送 `Esc` 取消 WeType 的输入，等待 30ms，再以 Unicode 按键事件输入全部已选的字（macOS：`CGEventKeyboardSetUnicodeString`；Windows：`KEYEVENTF_UNICODE`）。自己发出的按键带标记（macOS 写入 `eventSourceUserData`，Windows 写入 `dwExtraInfo`，值均为 `0x57545244`），钩子据此放行。
 6. **回退与退出**：`Backspace` 先删辅助码，删空后退回上一个音节，都删空后退出；辅助码模式下 `Tab` 只收起浮窗（已选的音节保留），再按 `Tab` 重新展开；`Esc` / 其他键退出（其他键同时放行给应用）；浮窗收起时其他键也退出并放行；候选窗被外部关闭时自动收起浮窗。
 
-带 ⌘ / Ctrl / Alt / Win 的组合键始终放行（如截图快捷键）。
+带 ⌘ / Ctrl / Alt / Win 的组合键始终放行，且不改变状态（不收起浮窗，如截图快捷键）。Windows 上修饰键（Ctrl、Alt、Shift、Win）自身按下时也单独放行：低级钩子收到它时 `GetAsyncKeyState` 还未更新，若当作普通键会先让浮窗收起；macOS 的修饰键只产生 `flagsChanged` 事件，不经过 KeyDown 钩子。
 
 ## 拆字、字表与匹配
 

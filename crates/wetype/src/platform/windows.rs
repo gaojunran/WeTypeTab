@@ -105,8 +105,10 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
         return pass();
     }
     let held = |vk: VIRTUAL_KEY| unsafe { GetAsyncKeyState(i32::from(vk.0)) } < 0;
-    // 带 Ctrl / Alt / Win 的组合键留给系统和应用
-    if held(VK_CONTROL) || held(VK_MENU) || held(VK_LWIN) || held(VK_RWIN) {
+    // 修饰键本身按下时还未计入 GetAsyncKeyState，单独放行且不改变状态，否则组合键的首键会让浮窗收起；
+    // 带 Ctrl / Alt / Win 的组合键也原样交给系统和应用（如截图）
+    let modifier = matches!(info.vkCode as u16, 0x10..=0x12 | 0x5B | 0x5C | 0xA0..=0xA5);
+    if modifier || held(VK_CONTROL) || held(VK_MENU) || held(VK_LWIN) || held(VK_RWIN) {
         return pass();
     }
     let Some(driver) = DRIVER.get() else { return pass() };
