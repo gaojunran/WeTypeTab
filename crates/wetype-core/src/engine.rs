@@ -46,9 +46,8 @@ struct Selection {
 
 pub struct Engine {
     pub dict: Dict,
-    /// 输入法候选窗出现后敲下的字母，即当前拼音串；`None` 表示输入法已部分选字等，
-    /// 拼音串已无法从按键推出，直到候选窗关闭
-    typed: Option<String>,
+    /// 输入法候选窗出现后敲下的字母，即当前拼音串
+    typed: String,
     selection: Option<Selection>,
     /// 按 Tab 临时收起浮窗（不清空已选的音节），再按 Tab 展开
     collapsed: bool,
@@ -56,11 +55,16 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(dict: Dict) -> Engine {
-        Engine { dict, typed: Some(String::new()), selection: None, collapsed: false }
+        Engine { dict, typed: String::new(), selection: None, collapsed: false }
     }
 
     pub fn active(&self) -> bool {
         self.selection.is_some()
+    }
+
+    /// 当前跟踪到的拼音串，仅用于日志
+    pub fn typed(&self) -> &str {
+        &self.typed
     }
 
     fn matches(&self, syllable: &str, aux: &str) -> Vec<char> {
@@ -86,7 +90,7 @@ impl Engine {
     pub fn exit(&mut self) -> Effect {
         self.selection = None;
         self.collapsed = false;
-        self.typed = Some(String::new());
+        self.typed.clear();
         Effect::Hide
     }
 
@@ -134,21 +138,25 @@ impl Engine {
     /// 非辅助码模式：只记录拼音串，按键都放行；拼音串能切成音节时 Tab 进入辅助码模式
     fn track(&mut self, key: Key, candidates_visible: bool) -> Outcome {
         if !candidates_visible {
-            self.typed = Some(String::new());
+            self.typed.clear();
         }
-        match (key, self.typed.as_mut()) {
-            (Key::Letter(letter), Some(typed)) => typed.push(letter),
-            (Key::Backspace, Some(typed)) => {
-                typed.pop();
+        match key {
+            Key::Letter(letter) => self.typed.push(letter),
+            Key::Backspace => {
+                self.typed.pop();
             }
-            (Key::Letter(_) | Key::Backspace, None) => {}
-            (Key::Tab, Some(typed)) if candidates_visible => {
-                if let Some(syllables) = self.dict.syllables(typed) {
-                    return self.show(Selection { syllables, chosen: Vec::new(), aux: String::new() });
+            Key::Tab if candidates_visible => {
+                match self.dict.syllables(&self.typed) {
+                    Some(syllables) => {
+                        return self.show(Selection { syllables, chosen: Vec::new(), aux: String::new() });
+                    }
+                    // 跟踪到的拼音串与实际输入不符（输入法纠错、部分选字、候选窗淡出中），
+                    // 清空以便下一串字母重新记录，而不是一直失效
+                    None => self.typed.clear(),
                 }
             }
-            // 数字、空格等可能让输入法选掉一部分拼音
-            _ => self.typed = None,
+            // 数字、空格让输入法选字，标点、回车、方向键结束组字；之后的字母是新的一串
+            _ => self.typed.clear(),
         }
         Outcome::default()
     }
@@ -241,12 +249,19 @@ mod tests {
         let mut engine = engine();
         typed(&mut engine, "xianj");
         assert_eq!(engine.handle(Key::Tab, true), Outcome::default(), "切不成音节");
+        assert_eq!(engine.typed(), "", "切不成音节时清空，下一串字母重新记录");
         typed(&mut engine, "xian");
         assert_eq!(engine.handle(Key::Tab, false), Outcome::default(), "候选窗不可见时放行");
+    }
+
+    #[test]
+    fn typing_restarts_after_ime_selects_part_of_the_input() {
+        let mut engine = engine();
         typed(&mut engine, "xianjun");
         engine.handle(Key::Digit(1), true);
-        engine.handle(Key::Letter('x'), true);
-        assert_eq!(engine.handle(Key::Tab, true), Outcome::default(), "输入法部分选字后放行");
+        assert_eq!(engine.typed(), "", "输入法选字后拼音串重新开始");
+        typed(&mut engine, "jun");
+        assert_eq!(engine.handle(Key::Tab, true), shown("", "", "俊浚"));
     }
 
     #[test]

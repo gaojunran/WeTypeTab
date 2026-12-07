@@ -58,8 +58,10 @@ impl<P: Platform> Driver<P> {
     /// 按键钩子收到一次按下（已排除自己发出的按键和带 ⌘ / Ctrl / Alt / Win 的组合键）。返回是否吞掉
     pub fn on_key(self: &Arc<Self>, key: Key) -> bool {
         let anchor = self.platform.candidate_window();
-        let outcome = self.engine.lock().unwrap().handle(key, anchor.is_some());
-        log::debug!("key {key:?} anchor {anchor:?} -> {outcome:?}");
+        let mut engine = self.engine.lock().unwrap();
+        let outcome = engine.handle(key, anchor.is_some());
+        log::debug!("key {key:?} typed {:?} anchor {anchor:?} -> {outcome:?}", engine.typed());
+        drop(engine);
         match outcome.effect {
             Some(Effect::Show { chosen, aux, items }) => match anchor {
                 Some(anchor) => self.overlay.send_replace(Some(Overlay { chosen, aux, items, anchor })),
