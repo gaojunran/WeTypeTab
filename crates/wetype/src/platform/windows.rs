@@ -8,8 +8,8 @@ use windows::Win32::Foundation::{LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
-    KEYEVENTF_UNICODE, SendInput, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
-    VK_SPACE, VK_TAB,
+    KEYEVENTF_UNICODE, SendInput, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_LWIN, VK_MENU,
+    VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, FindWindowW, GetMessageW, GetWindowRect, HC_ACTION, IsWindowVisible, KBDLLHOOKSTRUCT, MSG,
@@ -121,6 +121,10 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
         vk if vk == VK_TAB.0 => Key::Tab,
         vk if vk == VK_ESCAPE.0 => Key::Esc,
         vk if vk == VK_BACK.0 => Key::Backspace,
+        vk if vk == VK_LEFT.0 => Key::Left,
+        vk if vk == VK_RIGHT.0 => Key::Right,
+        vk if vk == VK_UP.0 => Key::Up,
+        vk if vk == VK_DOWN.0 => Key::Down,
         _ => Key::Other,
     };
     if driver.on_key(key) { LRESULT(1) } else { pass() }

@@ -54,33 +54,40 @@ pub fn App() -> impl IntoElement {
         })
 }
 
-fn bar(Overlay { chosen, aux, items, .. }: Overlay) -> impl IntoElement {
+fn bar(Overlay { chosen, aux, items, highlight, .. }: Overlay) -> impl IntoElement {
+    let primary = AdaptiveColor::new(rgba(0x000000E0), rgba(0xFFFFFFEB));
     let secondary = AdaptiveColor::new(rgba(0x00000066), rgba(0xFFFFFF73));
+    let white = AdaptiveColor::rgb(0xFFFFFF, 0xFFFFFF);
     let label = |content: String, color: AdaptiveColor, size: f32| text(content).text_color(color).text_size(px(size));
     let pill = || view().flex_row().items_center().gap(px(3.0)).px(px(7.0)).py(px(3.0)).rounded(px(7.0));
     let candidates: Vec<_> = items
         .iter()
         .enumerate()
         .map(|(index, char)| {
-            let first = index == 0;
+            let on = index == highlight;
             pill()
-                .bg(if first { GREEN } else { AdaptiveColor::TRANSPARENT })
+                .bg(if on { GREEN } else { AdaptiveColor::TRANSPARENT })
                 .child(label(
                     format!("{}", index + 1),
-                    if first { AdaptiveColor::new(rgba(0xFFFFFFD9), rgba(0xFFFFFFD9)) } else { secondary },
+                    if on { AdaptiveColor::new(rgba(0xFFFFFFD9), rgba(0xFFFFFFD9)) } else { secondary },
                     13.0,
                 ))
-                .child(label(
-                    char.to_string(),
-                    if first {
-                        AdaptiveColor::rgb(0xFFFFFF, 0xFFFFFF)
-                    } else {
-                        AdaptiveColor::new(rgba(0x000000E0), rgba(0xFFFFFFEB))
-                    },
-                    16.0,
-                ))
+                .child(label(char.to_string(), if on { white } else { primary }, 16.0))
         })
         .collect();
+    // 左侧：键帽样式的 Tab 标记，后面是已选的字与当前辅助码
+    let keycap = view().px(px(5.0)).py(px(1.0)).rounded(px(4.0)).border(px(1.0)).border_color(secondary).child(label(
+        "Tab".into(),
+        secondary,
+        11.0,
+    ));
+    let mut head = view().flex_row().items_center().gap(px(5.0)).px(px(6.0)).child(keycap);
+    if !chosen.is_empty() {
+        head = head.child(label(chosen, primary, 15.0));
+    }
+    if !aux.is_empty() {
+        head = head.child(label(aux, GREEN, 15.0));
+    }
     view()
         .flex_row()
         .items_center()
@@ -91,7 +98,7 @@ fn bar(Overlay { chosen, aux, items, .. }: Overlay) -> impl IntoElement {
         .border(px(1.0))
         .border_color(AdaptiveColor::new(rgba(0x00000014), rgba(0xFFFFFF1F)))
         .bg(AdaptiveColor::rgb(0xFFFFFF, 0x1E1E1E))
-        .child(pill().child(label(format!("⇥ {chosen}{aux}"), GREEN, 13.0)))
+        .child(head)
         .child(if candidates.is_empty() {
             vec![pill().child(label("无匹配".into(), secondary, 13.0))]
         } else {

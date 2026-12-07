@@ -12,6 +12,10 @@ pub enum Key {
     Tab,
     Esc,
     Backspace,
+    Left,
+    Right,
+    Up,
+    Down,
     Other,
 }
 
@@ -21,7 +25,10 @@ pub enum Effect {
         /// 前面音节已选的字
         chosen: String,
         aux: String,
+        /// 当前页的候选
         items: Vec<char>,
+        /// 高亮的候选在 `items` 中的位置，空格选它
+        highlight: usize,
     },
     Hide,
     /// 取消输入法当前输入，再输入这些字
@@ -37,11 +44,13 @@ pub struct Outcome {
 
 const PAGE: usize = 9;
 
-/// 辅助码模式：整串拼音切成的音节、已选的字（每个音节一个）和当前音节的辅助码
+/// 辅助码模式：整串拼音切成的音节、已选的字（每个音节一个）、当前音节的辅助码，
+/// 以及高亮候选在筛选结果中的位置（所在页即 `cursor / PAGE`）
 struct Selection {
     syllables: Vec<String>,
     chosen: Vec<char>,
     aux: String,
+    cursor: usize,
 }
 
 pub struct Engine {
@@ -67,20 +76,27 @@ impl Engine {
         &self.typed
     }
 
-    fn matches(&self, syllable: &str, aux: &str) -> Vec<char> {
+    /// 当前音节经辅助码筛选后的全部候选
+    fn matches(&self, selection: &Selection) -> Vec<char> {
         self.dict
-            .candidates(syllable)
+            .candidates(&selection.syllables[selection.chosen.len()])
             .unwrap_or_default()
             .iter()
             .map(|&(char, _)| char)
-            .filter(|&char| self.dict.matches(char, aux))
-            .take(PAGE)
+            .filter(|&char| self.dict.matches(char, &selection.aux))
             .collect()
     }
 
-    fn show(&mut self, selection: Selection) -> Outcome {
-        let items = self.matches(&selection.syllables[selection.chosen.len()], &selection.aux);
-        let effect = Effect::Show { chosen: selection.chosen.iter().collect(), aux: selection.aux.clone(), items };
+    fn show(&mut self, mut selection: Selection) -> Outcome {
+        let matches = self.matches(&selection);
+        selection.cursor = selection.cursor.min(matches.len().saturating_sub(1));
+        let page = selection.cursor / PAGE * PAGE;
+        let effect = Effect::Show {
+            chosen: selection.chosen.iter().collect(),
+            aux: selection.aux.clone(),
+            items: matches.into_iter().skip(page).take(PAGE).collect(),
+            highlight: selection.cursor - page,
+        };
         self.selection = Some(selection);
         self.collapsed = false;
         Outcome { swallow: true, effect: Some(effect) }
@@ -107,24 +123,51 @@ impl Engine {
         match key {
             Key::Letter(letter) => {
                 selection.aux.push(letter);
+                selection.cursor = 0;
                 self.show(selection)
             }
-            Key::Backspace if selection.aux.pop().is_some() || selection.chosen.pop().is_some() => self.show(selection),
+            Key::Backspace if selection.aux.pop().is_some() || selection.chosen.pop().is_some() => {
+                selection.cursor = 0;
+                self.show(selection)
+            }
             Key::Tab => {
                 self.selection = Some(selection);
                 self.collapsed = true;
                 Outcome { swallow: true, effect: Some(Effect::Hide) }
             }
             Key::Backspace | Key::Esc => Outcome { swallow: true, effect: Some(self.exit()) },
+            // 左右移动高亮（可跨页），上下翻页；越界由 show 收住
+            Key::Left => {
+                selection.cursor = selection.cursor.saturating_sub(1);
+                self.show(selection)
+            }
+            Key::Right => {
+                selection.cursor += 1;
+                self.show(selection)
+            }
+            Key::Up => {
+                selection.cursor = (selection.cursor / PAGE).saturating_sub(1) * PAGE;
+                self.show(selection)
+            }
+            Key::Down => {
+                let next = (selection.cursor / PAGE + 1) * PAGE;
+                if next < self.matches(&selection).len() {
+                    selection.cursor = next;
+                }
+                self.show(selection)
+            }
             Key::Space | Key::Digit(_) => {
-                let index = if let Key::Digit(digit) = key { usize::from(digit) - 1 } else { 0 };
-                let syllable = &selection.syllables[selection.chosen.len()];
-                let Some(&char) = self.matches(syllable, &selection.aux).get(index) else {
+                let index = match key {
+                    Key::Digit(digit) => selection.cursor / PAGE * PAGE + usize::from(digit) - 1,
+                    _ => selection.cursor,
+                };
+                let Some(&char) = self.matches(&selection).get(index) else {
                     self.selection = Some(selection);
                     return Outcome { swallow: true, effect: None };
                 };
                 selection.chosen.push(char);
                 selection.aux.clear();
+                selection.cursor = 0;
                 if selection.chosen.len() < selection.syllables.len() {
                     return self.show(selection);
                 }
@@ -148,7 +191,7 @@ impl Engine {
             Key::Tab if candidates_visible => {
                 match self.dict.syllables(&self.typed) {
                     Some(syllables) => {
-                        return self.show(Selection { syllables, chosen: Vec::new(), aux: String::new() });
+                        return self.show(Selection { syllables, chosen: Vec::new(), aux: String::new(), cursor: 0 });
                     }
                     // 跟踪到的拼音串与实际输入不符（输入法纠错、部分选字、候选窗淡出中），
                     // 清空以便下一串字母重新记录，而不是一直失效
@@ -181,7 +224,11 @@ mod tests {
     }
 
     fn shown(chosen: &str, aux: &str, items: &str) -> Outcome {
-        let effect = Effect::Show { chosen: chosen.into(), aux: aux.into(), items: items.chars().collect() };
+        highlighted(chosen, aux, items, 0)
+    }
+
+    fn highlighted(chosen: &str, aux: &str, items: &str, highlight: usize) -> Outcome {
+        let effect = Effect::Show { chosen: chosen.into(), aux: aux.into(), items: items.chars().collect(), highlight };
         Outcome { swallow: true, effect: Some(effect) }
     }
 
@@ -210,6 +257,43 @@ mod tests {
         assert_eq!(engine.handle(Key::Backspace, true), shown("", "", "先闲娴"), "退回上一个音节");
         engine.handle(Key::Space, true);
         assert_eq!(engine.handle(Key::Space, true), committed("先俊"));
+    }
+
+    #[test]
+    fn arrows_move_highlight_and_space_selects_it() {
+        let mut engine = engine();
+        typed(&mut engine, "xian");
+        engine.handle(Key::Tab, true);
+        assert_eq!(engine.handle(Key::Left, true), shown("", "", "先闲娴"), "左边界不动");
+        assert_eq!(engine.handle(Key::Right, true), highlighted("", "", "先闲娴", 1));
+        engine.handle(Key::Right, true);
+        assert_eq!(engine.handle(Key::Right, true), highlighted("", "", "先闲娴", 2), "右边界不动");
+        assert_eq!(engine.handle(Key::Down, true), highlighted("", "", "先闲娴", 2), "没有下一页");
+        assert_eq!(engine.handle(Key::Up, true), shown("", "", "先闲娴"), "上翻回到页首");
+        engine.handle(Key::Right, true);
+        assert_eq!(engine.handle(Key::Space, true), committed("闲"));
+    }
+
+    #[test]
+    fn pages_through_long_candidate_lists() {
+        let pinyin: String = "一二三四五六七八九十百"
+            .chars()
+            .enumerate()
+            .map(|(i, char)| format!("{char}\tyi\t{}\n", 100 - i))
+            .collect();
+        let mut engine = Engine::new(Dict::load(RADICAL, &pinyin, Scheme::Pinyin));
+        typed(&mut engine, "yi");
+        engine.handle(Key::Tab, true);
+        assert_eq!(engine.handle(Key::Down, true), shown("", "", "十百"));
+        assert_eq!(engine.handle(Key::Digit(2), true), committed("百"), "数字按当前页选");
+
+        typed(&mut engine, "yi");
+        engine.handle(Key::Tab, true);
+        for _ in 0..8 {
+            engine.handle(Key::Right, true);
+        }
+        assert_eq!(engine.handle(Key::Right, true), shown("", "", "十百"), "右移跨到下一页");
+        assert_eq!(engine.handle(Key::Left, true), highlighted("", "", "一二三四五六七八九", 8));
     }
 
     #[test]

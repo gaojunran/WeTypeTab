@@ -31,6 +31,10 @@ const SYNTHETIC_MARK: i64 = 0x5754_5244;
 const TAB_KEYCODE: u16 = 48;
 const SPACE_KEYCODE: u16 = 49;
 const DELETE_KEYCODE: u16 = 51;
+const LEFT_KEYCODE: u16 = 123;
+const RIGHT_KEYCODE: u16 = 124;
+const DOWN_KEYCODE: u16 = 125;
+const UP_KEYCODE: u16 = 126;
 const ESC_KEYCODE: u16 = 53;
 /// 数字键 1-9 的虚拟键码
 const DIGIT_KEYCODES: [u16; 9] = [18, 19, 20, 21, 23, 22, 26, 28, 25];
@@ -148,6 +152,10 @@ fn key_from_event(event: &CGEvent) -> Key {
         ESC_KEYCODE => Key::Esc,
         DELETE_KEYCODE => Key::Backspace,
         SPACE_KEYCODE => Key::Space,
+        LEFT_KEYCODE => Key::Left,
+        RIGHT_KEYCODE => Key::Right,
+        DOWN_KEYCODE => Key::Down,
+        UP_KEYCODE => Key::Up,
         _ => match DIGIT_KEYCODES.iter().position(|&digit| digit == code) {
             Some(index) => Key::Digit(index as u8 + 1),
             None => {

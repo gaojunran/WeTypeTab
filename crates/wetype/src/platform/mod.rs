@@ -32,6 +32,7 @@ pub struct Overlay {
     pub chosen: String,
     pub aux: String,
     pub items: Vec<char>,
+    pub highlight: usize,
     /// 输入法候选窗的位置，浮窗显示在它上方
     pub anchor: Rect,
 }
@@ -63,8 +64,8 @@ impl<P: Platform> Driver<P> {
         log::debug!("key {key:?} typed {:?} anchor {anchor:?} -> {outcome:?}", engine.typed());
         drop(engine);
         match outcome.effect {
-            Some(Effect::Show { chosen, aux, items }) => match anchor {
-                Some(anchor) => self.overlay.send_replace(Some(Overlay { chosen, aux, items, anchor })),
+            Some(Effect::Show { chosen, aux, items, highlight }) => match anchor {
+                Some(anchor) => self.overlay.send_replace(Some(Overlay { chosen, aux, items, highlight, anchor })),
                 None => None,
             },
             Some(Effect::Hide) => self.overlay.send_replace(None),

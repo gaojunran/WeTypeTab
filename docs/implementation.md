@@ -23,8 +23,8 @@ Rust workspace，界面用 [NSH](https://nsh.dev)（Native Shell）绘制：
 1. **跟踪拼音**：钩子把字母键记入拼音串（不吞键，WeType 照常收到）。按键前候选窗不可见即视为新的输入，清空拼音串；退格删除末尾字母。数字、空格（WeType 据此选字）以及标点、回车、方向键等一律结束当前拼音串，之后的字母从头记录；Tab 时拼音串切不成音节（输入法纠错、模糊音、候选窗淡出中）也清空，避免一直失效。
 2. **进入辅助码模式**：候选窗可见、拼音串能切成音节时按 `Tab` 进入（全拼下取音节最少的切法，小鹤下每两键一个音节）。切不开或已停止跟踪时 `Tab` 照常交给 WeType。
 3. **生成候选**：查字表得到当前音节的所有单字，按字频降序。
-4. **过滤**：辅助码模式下字母键被吞掉并写入当前音节的辅助码，候选按拆字表筛选，前 9 个显示在候选窗上方的浮窗中，浮窗前面显示前面音节已选的字。
-5. **选字与上屏**：`1`–`9` / 空格为当前音节选字，然后进入下一个音节；最后一个音节选完后，先发送 `Esc` 取消 WeType 的输入，等待 30ms，再以 Unicode 按键事件输入全部已选的字（macOS：`CGEventKeyboardSetUnicodeString`；Windows：`KEYEVENTF_UNICODE`）。自己发出的按键带标记（macOS 写入 `eventSourceUserData`，Windows 写入 `dwExtraInfo`，值均为 `0x57545244`），钩子据此放行。
+4. **过滤与导航**：辅助码模式下字母键被吞掉并写入当前音节的辅助码，候选按拆字表筛选，每页 9 个显示在候选窗上方的浮窗中，浮窗前面显示前面音节已选的字。方向键也被吞掉（不交给 WeType 的候选窗）：`←` / `→` 移动高亮，可跨页；`↑` / `↓` 翻页并高亮页首。修改辅助码或换到下个音节时高亮回到第一个。
+5. **选字与上屏**：空格选高亮的字，`1`–`9` 选当前页对应位置的字，然后进入下一个音节；最后一个音节选完后，先发送 `Esc` 取消 WeType 的输入，等待 30ms，再以 Unicode 按键事件输入全部已选的字（macOS：`CGEventKeyboardSetUnicodeString`；Windows：`KEYEVENTF_UNICODE`）。自己发出的按键带标记（macOS 写入 `eventSourceUserData`，Windows 写入 `dwExtraInfo`，值均为 `0x57545244`），钩子据此放行。
 6. **回退与退出**：`Backspace` 先删辅助码，删空后退回上一个音节，都删空后退出；辅助码模式下 `Tab` 只收起浮窗（已选的音节保留），再按 `Tab` 重新展开；`Esc` / 其他键退出（其他键同时放行给应用）；浮窗收起时其他键也退出并放行；候选窗被外部关闭时自动收起浮窗。
 
 带 ⌘ / Ctrl / Alt / Win 的组合键始终放行，且不改变状态（不收起浮窗，如截图快捷键）。Windows 上修饰键（Ctrl、Alt、Shift、Win）自身按下时也单独放行：低级钩子收到它时 `GetAsyncKeyState` 还未更新，若当作普通键会先让浮窗收起；macOS 的修饰键只产生 `flagsChanged` 事件，不经过 KeyDown 钩子。
@@ -52,7 +52,7 @@ Rust workspace，界面用 [NSH](https://nsh.dev)（Native Shell）绘制：
 
 ## 浮窗样式
 
-仿 WeType 候选条：圆角底板 + 细边框，首选项为绿色胶囊。绿色取自 WeType `Assets.car` 的 `bg03`（浅色 `#00B176`，深色 `#00A86F`），跟随系统深浅色。窗口为 NSH 的 `overlay` 类型：透明、点击穿透、不抢焦点、位于任务栏 / Dock 之上，需要在 capabilities 中声明 `windows.overlay`。宽度随内容变化（`sizeToContent: width`）。
+仿 WeType 候选条：圆角底板 + 细边框，高亮项为绿色胶囊。左侧是描边键帽样式的 `Tab` 标记（替代原先的 `⇥` 字符，该字符在 Windows 字体里过小且偏移），其后依次是已选的字（正文色）和当前辅助码（绿色）。绿色取自 WeType `Assets.car` 的 `bg03`（浅色 `#00B176`，深色 `#00A86F`），跟随系统深浅色。窗口为 NSH 的 `overlay` 类型：透明、点击穿透、不抢焦点、位于任务栏 / Dock 之上，需要在 capabilities 中声明 `windows.overlay`。宽度随内容变化（`sizeToContent: width`）。
 
 程序常驻托盘（macOS 菜单栏），菜单中可退出。日志写入系统临时目录的 `WeTypeTab.log`。
 
