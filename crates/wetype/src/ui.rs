@@ -25,7 +25,9 @@ pub fn App() -> impl IntoElement {
     let mut receiver = OVERLAY.get().expect("OVERLAY is set before the app runs").clone();
     spawn(async move {
         while receiver.changed().await.is_ok() {
-            overlay.set(receiver.borrow_and_update().clone());
+            let next = receiver.borrow_and_update().clone();
+            log::debug!("overlay {next:?}");
+            overlay.set(next);
         }
     });
 
@@ -52,7 +54,7 @@ pub fn App() -> impl IntoElement {
         })
 }
 
-fn bar(Overlay { aux, items, .. }: Overlay) -> impl IntoElement {
+fn bar(Overlay { chosen, aux, items, .. }: Overlay) -> impl IntoElement {
     let secondary = AdaptiveColor::new(rgba(0x00000066), rgba(0xFFFFFF73));
     let label = |content: String, color: AdaptiveColor, size: f32| text(content).text_color(color).text_size(px(size));
     let pill = || view().flex_row().items_center().gap(px(3.0)).px(px(7.0)).py(px(3.0)).rounded(px(7.0));
@@ -89,7 +91,7 @@ fn bar(Overlay { aux, items, .. }: Overlay) -> impl IntoElement {
         .border(px(1.0))
         .border_color(AdaptiveColor::new(rgba(0x00000014), rgba(0xFFFFFF1F)))
         .bg(AdaptiveColor::rgb(0xFFFFFF, 0x1E1E1E))
-        .child(pill().child(label(format!("⇥ {aux}"), GREEN, 13.0)))
+        .child(pill().child(label(format!("⇥ {chosen}{aux}"), GREEN, 13.0)))
         .child(if candidates.is_empty() {
             vec![pill().child(label("无匹配".into(), secondary, 13.0))]
         } else {

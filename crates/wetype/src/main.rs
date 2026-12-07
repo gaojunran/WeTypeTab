@@ -20,7 +20,7 @@ const CAPABILITIES: &str = r#"{ "windows": { "overlay": true }, "application": t
 fn main() -> std::process::ExitCode {
     // Windows 的 GUI 程序没有控制台，日志写到临时目录
     let log = std::env::temp_dir().join("WeTypeTab.log");
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,WeTypeTab=debug"))
         .target(env_logger::Target::Pipe(Box::new(std::fs::File::create(&log).expect("create log file"))))
         .init();
     eprintln!("log: {}", log.display());

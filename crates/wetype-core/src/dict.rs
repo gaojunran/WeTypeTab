@@ -69,6 +69,26 @@ impl Dict {
         self.chars.get(typed).map(Vec::as_slice)
     }
 
+    /// 把输入码切成音节，取音节最少的切法（xian 不切成 xi'an）；切不开时返回 `None`
+    pub fn syllables(&self, typed: &str) -> Option<Vec<String>> {
+        let mut best: Vec<Option<Vec<&str>>> = vec![None; typed.len() + 1];
+        best[0] = Some(Vec::new());
+        for end in 1..=typed.len() {
+            // 最长的音节 zhuang 为 6 个字母
+            let next = (end.saturating_sub(6)..end)
+                .filter(|&start| self.chars.contains_key(&typed[start..end]))
+                .filter_map(|start| {
+                    best[start].as_ref().map(|prefix| [prefix.as_slice(), &[&typed[start..end]]].concat())
+                })
+                .min_by_key(Vec::len);
+            best[end] = next;
+        }
+        best.pop()
+            .flatten()
+            .filter(|split| !split.is_empty())
+            .map(|split| split.into_iter().map(str::to_owned).collect())
+    }
+
     /// 字是否有一种拆法与辅助码相符；没有拆法的字只在辅助码为空时命中
     pub fn matches(&self, char: char, aux: &str) -> bool {
         aux.is_empty() || self.codes.get(&char).is_some_and(|ways| ways.iter().any(|parts| aux_matches(aux, parts)))
@@ -140,7 +160,7 @@ mod tests {
 
     const RADICAL: &str =
         "---\nname: radical\n...\n娴\tnv'xian\t11\n浚\tshui'si'ba'wen\t1\n浚\tshui'qun\t1\n# 注释\n闲\tmen'mu\t5\n";
-    const PINYIN: &str = "...\n闲\txian\t900\n娴\txian\t50\n先\txian\t5000\n浚\tjun\t10\n俊\tjun\t300\n女\tnv\t800\n";
+    const PINYIN: &str = "...\n闲\txian\t900\n娴\txian\t50\n先\txian\t5000\n浚\tjun\t10\n俊\tjun\t300\n女\tnv\t800\n西\txi\t700\n安\tan\t600\n";
 
     #[test]
     fn xiaohe_conversion() {
@@ -166,6 +186,19 @@ mod tests {
         let chars: String = dict.candidates("xm").unwrap().iter().map(|c| c.0).collect();
         assert_eq!(chars, "先闲娴");
         assert!(dict.candidates("xian").is_none());
+    }
+
+    #[test]
+    fn splits_into_fewest_syllables() {
+        let dict = Dict::load(RADICAL, PINYIN, Scheme::Pinyin);
+        assert_eq!(dict.syllables("xian").unwrap(), ["xian"]);
+        assert_eq!(dict.syllables("xianjunxi").unwrap(), ["xian", "jun", "xi"]);
+        assert!(dict.syllables("xianj").is_none());
+        assert!(dict.syllables("").is_none());
+
+        let dict = Dict::load(RADICAL, PINYIN, Scheme::Xiaohe);
+        assert_eq!(dict.syllables("xmjy").unwrap(), ["xm", "jy"]);
+        assert!(dict.syllables("xmj").is_none());
     }
 
     #[test]

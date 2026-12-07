@@ -1,4 +1,4 @@
-//! 按键状态机：跟踪正在输入的拼音，按 Tab 进入辅助码模式，筛选并上屏。与平台无关。
+//! 按键状态机：跟踪正在输入的拼音，按 Tab 进入辅助码模式，逐个音节筛选选字，选完一次上屏。与平台无关。
 
 use crate::dict::Dict;
 
@@ -18,12 +18,14 @@ pub enum Key {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
     Show {
+        /// 前面音节已选的字
+        chosen: String,
         aux: String,
         items: Vec<char>,
     },
     Hide,
-    /// 取消输入法当前输入，再输入该字
-    Commit(char),
+    /// 取消输入法当前输入，再输入这些字
+    Commit(String),
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -35,26 +37,33 @@ pub struct Outcome {
 
 const PAGE: usize = 9;
 
+/// 辅助码模式：整串拼音切成的音节、已选的字（每个音节一个）和当前音节的辅助码
+struct Selection {
+    syllables: Vec<String>,
+    chosen: Vec<char>,
+    aux: String,
+}
+
 pub struct Engine {
     pub dict: Dict,
-    /// 输入法候选窗出现后敲下的字母，即当前拼音串
-    typed: String,
-    /// `Some` 表示处于辅助码模式
-    aux: Option<String>,
+    /// 输入法候选窗出现后敲下的字母，即当前拼音串；`None` 表示输入法已部分选字等，
+    /// 拼音串已无法从按键推出，直到候选窗关闭
+    typed: Option<String>,
+    selection: Option<Selection>,
 }
 
 impl Engine {
     pub fn new(dict: Dict) -> Engine {
-        Engine { dict, typed: String::new(), aux: None }
+        Engine { dict, typed: Some(String::new()), selection: None }
     }
 
     pub fn active(&self) -> bool {
-        self.aux.is_some()
+        self.selection.is_some()
     }
 
-    fn matches(&self, aux: &str) -> Vec<char> {
+    fn matches(&self, syllable: &str, aux: &str) -> Vec<char> {
         self.dict
-            .candidates(&self.typed)
+            .candidates(syllable)
             .unwrap_or_default()
             .iter()
             .map(|&(char, _)| char)
@@ -63,54 +72,67 @@ impl Engine {
             .collect()
     }
 
-    fn show(&mut self, aux: String) -> Outcome {
-        let items = self.matches(&aux);
-        self.aux = Some(aux.clone());
-        Outcome { swallow: true, effect: Some(Effect::Show { aux, items }) }
+    fn show(&mut self, selection: Selection) -> Outcome {
+        let items = self.matches(&selection.syllables[selection.chosen.len()], &selection.aux);
+        let effect = Effect::Show { chosen: selection.chosen.iter().collect(), aux: selection.aux.clone(), items };
+        self.selection = Some(selection);
+        Outcome { swallow: true, effect: Some(effect) }
     }
 
     /// 退出辅助码模式（候选窗被外部关闭时也调用）
     pub fn exit(&mut self) -> Effect {
-        self.aux = None;
-        self.typed.clear();
+        self.selection = None;
+        self.typed = Some(String::new());
         Effect::Hide
     }
 
     /// `candidates_visible`：按下此键之前，输入法候选窗是否可见
     pub fn handle(&mut self, key: Key, candidates_visible: bool) -> Outcome {
-        let Some(aux) = self.aux.clone() else { return self.track(key, candidates_visible) };
+        let Some(mut selection) = self.selection.take() else { return self.track(key, candidates_visible) };
         match key {
-            Key::Letter(letter) => self.show(format!("{aux}{letter}")),
-            Key::Backspace if !aux.is_empty() => self.show(aux[..aux.len() - 1].to_owned()),
+            Key::Letter(letter) => {
+                selection.aux.push(letter);
+                self.show(selection)
+            }
+            Key::Backspace if selection.aux.pop().is_some() || selection.chosen.pop().is_some() => self.show(selection),
             Key::Backspace | Key::Tab | Key::Esc => Outcome { swallow: true, effect: Some(self.exit()) },
             Key::Space | Key::Digit(_) => {
                 let index = if let Key::Digit(digit) = key { usize::from(digit) - 1 } else { 0 };
-                match self.matches(&aux).get(index) {
-                    Some(&char) => {
-                        self.exit();
-                        Outcome { swallow: true, effect: Some(Effect::Commit(char)) }
-                    }
-                    None => Outcome { swallow: true, effect: None },
+                let syllable = &selection.syllables[selection.chosen.len()];
+                let Some(&char) = self.matches(syllable, &selection.aux).get(index) else {
+                    self.selection = Some(selection);
+                    return Outcome { swallow: true, effect: None };
+                };
+                selection.chosen.push(char);
+                selection.aux.clear();
+                if selection.chosen.len() < selection.syllables.len() {
+                    return self.show(selection);
                 }
+                self.exit();
+                Outcome { swallow: true, effect: Some(Effect::Commit(selection.chosen.into_iter().collect())) }
             }
             Key::Other => Outcome { swallow: false, effect: Some(self.exit()) },
         }
     }
 
-    /// 非辅助码模式：只记录拼音串，按键都放行；只输入了一个音节时 Tab 进入辅助码模式
+    /// 非辅助码模式：只记录拼音串，按键都放行；拼音串能切成音节时 Tab 进入辅助码模式
     fn track(&mut self, key: Key, candidates_visible: bool) -> Outcome {
         if !candidates_visible {
-            self.typed.clear();
+            self.typed = Some(String::new());
         }
-        match key {
-            Key::Letter(letter) => self.typed.push(letter),
-            Key::Backspace => {
-                self.typed.pop();
+        match (key, self.typed.as_mut()) {
+            (Key::Letter(letter), Some(typed)) => typed.push(letter),
+            (Key::Backspace, Some(typed)) => {
+                typed.pop();
             }
-            Key::Tab if candidates_visible && self.dict.candidates(&self.typed).is_some() => {
-                return self.show(String::new());
+            (Key::Letter(_) | Key::Backspace, None) => {}
+            (Key::Tab, Some(typed)) if candidates_visible => {
+                if let Some(syllables) = self.dict.syllables(typed) {
+                    return self.show(Selection { syllables, chosen: Vec::new(), aux: String::new() });
+                }
             }
-            _ => self.typed.clear(),
+            // 数字、空格等可能让输入法选掉一部分拼音
+            _ => self.typed = None,
         }
         Outcome::default()
     }
@@ -134,18 +156,36 @@ mod tests {
         }
     }
 
-    fn shown(aux: &str, items: &str) -> Outcome {
-        Outcome { swallow: true, effect: Some(Effect::Show { aux: aux.into(), items: items.chars().collect() }) }
+    fn shown(chosen: &str, aux: &str, items: &str) -> Outcome {
+        let effect = Effect::Show { chosen: chosen.into(), aux: aux.into(), items: items.chars().collect() };
+        Outcome { swallow: true, effect: Some(effect) }
+    }
+
+    fn committed(text: &str) -> Outcome {
+        Outcome { swallow: true, effect: Some(Effect::Commit(text.into())) }
     }
 
     #[test]
     fn filters_and_commits() {
         let mut engine = engine();
         typed(&mut engine, "xian");
-        assert_eq!(engine.handle(Key::Tab, true), shown("", "先闲娴"));
-        assert_eq!(engine.handle(Key::Letter('n'), true), shown("n", "娴"));
-        assert_eq!(engine.handle(Key::Digit(1), true), Outcome { swallow: true, effect: Some(Effect::Commit('娴')) });
+        assert_eq!(engine.handle(Key::Tab, true), shown("", "", "先闲娴"));
+        assert_eq!(engine.handle(Key::Letter('n'), true), shown("", "n", "娴"));
+        assert_eq!(engine.handle(Key::Digit(1), true), committed("娴"));
         assert!(!engine.active());
+    }
+
+    #[test]
+    fn selects_each_syllable_then_commits_all() {
+        let mut engine = engine();
+        typed(&mut engine, "xianjun");
+        assert_eq!(engine.handle(Key::Tab, true), shown("", "", "先闲娴"));
+        assert_eq!(engine.handle(Key::Digit(2), true), shown("闲", "", "俊浚"));
+        assert_eq!(engine.handle(Key::Letter('s'), true), shown("闲", "s", "浚"));
+        assert_eq!(engine.handle(Key::Backspace, true), shown("闲", "", "俊浚"));
+        assert_eq!(engine.handle(Key::Backspace, true), shown("", "", "先闲娴"), "退回上一个音节");
+        engine.handle(Key::Space, true);
+        assert_eq!(engine.handle(Key::Space, true), committed("先俊"));
     }
 
     #[test]
@@ -154,17 +194,21 @@ mod tests {
         typed(&mut engine, "jun");
         engine.handle(Key::Tab, true);
         engine.handle(Key::Letter('s'), true);
-        assert_eq!(engine.handle(Key::Backspace, true), shown("", "俊浚"));
+        assert_eq!(engine.handle(Key::Backspace, true), shown("", "", "俊浚"));
         assert_eq!(engine.handle(Key::Backspace, true), Outcome { swallow: true, effect: Some(Effect::Hide) });
     }
 
     #[test]
-    fn tab_passes_through_unless_single_syllable() {
+    fn tab_passes_through_when_pinyin_unknown() {
         let mut engine = engine();
-        typed(&mut engine, "xianjun");
-        assert_eq!(engine.handle(Key::Tab, true), Outcome::default());
+        typed(&mut engine, "xianj");
+        assert_eq!(engine.handle(Key::Tab, true), Outcome::default(), "切不成音节");
         typed(&mut engine, "xian");
         assert_eq!(engine.handle(Key::Tab, false), Outcome::default(), "候选窗不可见时放行");
+        typed(&mut engine, "xianjun");
+        engine.handle(Key::Digit(1), true);
+        engine.handle(Key::Letter('x'), true);
+        assert_eq!(engine.handle(Key::Tab, true), Outcome::default(), "输入法部分选字后放行");
     }
 
     #[test]
@@ -173,7 +217,7 @@ mod tests {
         typed(&mut engine, "ni");
         engine.handle(Key::Space, true);
         typed(&mut engine, "jun");
-        assert_eq!(engine.handle(Key::Tab, true), shown("", "俊浚"));
+        assert_eq!(engine.handle(Key::Tab, true), shown("", "", "俊浚"));
     }
 
     #[test]

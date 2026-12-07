@@ -49,13 +49,12 @@ impl Platform for MacPlatform {
         candidate_window()
     }
 
-    fn commit(&self, char: char) {
+    fn commit(&self, text: &str) {
         post_key(ESC_KEYCODE, None);
         thread::sleep(Duration::from_millis(30));
-        let mut buffer = [0u16; 2];
-        let text: &[u16] = char.encode_utf16(&mut buffer);
-        post_key(0, Some(text));
-        log::info!("commit {char}");
+        let units: Vec<u16> = text.encode_utf16().collect();
+        post_key(0, Some(&units));
+        log::info!("commit {text}");
     }
 }
 

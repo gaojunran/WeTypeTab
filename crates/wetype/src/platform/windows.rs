@@ -27,10 +27,40 @@ static DRIVER: OnceLock<Arc<Driver<WinPlatform>>> = OnceLock::new();
 
 struct WinPlatform;
 
+/// 微信输入法把引擎设置存成 JSON，放在 LevelDB `ServerKvDir` 里：
+/// `enable_double_pin_global` 是否双拼，`double_pin_solution` 为方案编号（3 = 小鹤，与 macOS 一致）。
+/// 正在写的 `.log` 被独占锁住，通常读不到，就退回到 `.ldb`：编号最大的文件最新，
+/// 文件内同一 key 的新版本排在前面，所以取第一处。
 pub fn scheme() -> Scheme {
-    // Windows 版双拼设置位置未知：不在 %APPDATA%\Tencent\WeType\MMKV，
-    // 可能在 %USERPROFILE%\AppData\LocalLow\Tencent\WeType\ServerKvDir（LevelDB，未验证）
-    Scheme::Pinyin
+    let dir = std::env::var_os("USERPROFILE")
+        .map(|home| std::path::Path::new(&home).join(r"AppData\LocalLow\Tencent\WeType\ServerKvDir"));
+    let Some(dir) = dir else { return Scheme::Pinyin };
+    let mut files: Vec<_> = std::fs::read_dir(&dir)
+        .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
+        .unwrap_or_default();
+    files.retain(|path| path.extension().is_some_and(|ext| ext == "ldb" || ext == "log"));
+    // .log 排在同编号 .ldb 之前；编号大的在前
+    files.sort_by(|a, b| b.file_stem().cmp(&a.file_stem()).then(b.extension().cmp(&a.extension())));
+
+    let setting = files.iter().find_map(|path| {
+        let bytes = std::fs::read(path).inspect_err(|err| log::debug!("skip {}: {err}", path.display())).ok()?;
+        let text = String::from_utf8_lossy(&bytes);
+        let starts: Vec<_> = text.match_indices("\"double_pin_solution\":").map(|(i, _)| i).collect();
+        let start = if path.extension().is_some_and(|ext| ext == "log") { starts.last() } else { starts.first() }?;
+        let solution: String = text[start + 22..].chars().take_while(char::is_ascii_digit).collect();
+        let record = &text[text[..*start].rfind("{\"cloud_engine_opt\"").unwrap_or(0)..*start];
+        let double_pin = record.contains("\"enable_double_pin_global\":true");
+        log::info!("WeType settings from {}: double_pin={double_pin}, solution={solution}", path.display());
+        Some((double_pin, solution))
+    });
+    match setting {
+        Some((true, solution)) if solution == "3" => Scheme::Xiaohe,
+        Some(_) => Scheme::Pinyin,
+        None => {
+            log::warn!("WeType settings not found in {}", dir.display());
+            Scheme::Pinyin
+        }
+    }
 }
 
 pub fn start(engine: Engine, overlay: watch::Sender<Option<Overlay>>) -> Result<(), String> {
@@ -117,7 +147,7 @@ impl Platform for WinPlatform {
         })
     }
 
-    fn commit(&self, char: char) {
+    fn commit(&self, text: &str) {
         let esc = [key(VK_ESCAPE.0, 0, KEYBD_EVENT_FLAGS::default()), key(VK_ESCAPE.0, 0, KEYEVENTF_KEYUP)];
         let sent = unsafe { SendInput(&esc, size_of::<INPUT>() as i32) };
         if sent < esc.len() as u32 {
@@ -126,18 +156,15 @@ impl Platform for WinPlatform {
         // 等输入法处理完 Esc；若它仍拦截 Unicode 输入，退路是剪贴板 + Ctrl+V（未实现）
         std::thread::sleep(Duration::from_millis(30));
 
-        let mut buf = [0u16; 2];
-        let units = char.encode_utf16(&mut buf);
-        let mut inputs = Vec::with_capacity(units.len() * 2);
-        for &unit in units.iter() {
-            inputs.push(key(0, unit, KEYEVENTF_UNICODE));
-            inputs.push(key(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
-        }
+        let inputs: Vec<_> = text
+            .encode_utf16()
+            .flat_map(|unit| [key(0, unit, KEYEVENTF_UNICODE), key(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)])
+            .collect();
         let sent = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
         if sent < inputs.len() as u32 {
-            log::warn!("SendInput 输入 {char:?}：只注入 {sent}/{} 个事件", inputs.len());
+            log::warn!("SendInput 输入 {text:?}：只注入 {sent}/{} 个事件", inputs.len());
         }
-        log::info!("commit {char:?}");
+        log::info!("commit {text:?}");
     }
 }
 

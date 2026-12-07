@@ -28,6 +28,8 @@ pub struct Rect {
 /// 浮窗要显示的内容；`None` 表示收起
 #[derive(Debug, Clone, PartialEq)]
 pub struct Overlay {
+    /// 前面音节已选的字
+    pub chosen: String,
     pub aux: String,
     pub items: Vec<char>,
     /// 输入法候选窗的位置，浮窗显示在它上方
@@ -37,9 +39,9 @@ pub struct Overlay {
 pub trait Platform: Send + Sync + 'static {
     /// 输入法候选窗可见时返回其位置；在按键钩子里同步调用，必须很快
     fn candidate_window(&self) -> Option<Rect>;
-    /// 取消输入法当前的输入，再把 `char` 输入到当前应用。在独立线程上调用，可阻塞；
+    /// 取消输入法当前的输入，再把 `text` 输入到当前应用。在独立线程上调用，可阻塞；
     /// 发出的按键必须带标记，让自己的钩子忽略
-    fn commit(&self, char: char);
+    fn commit(&self, text: &str);
 }
 
 pub struct Driver<P> {
@@ -57,16 +59,17 @@ impl<P: Platform> Driver<P> {
     pub fn on_key(self: &Arc<Self>, key: Key) -> bool {
         let anchor = self.platform.candidate_window();
         let outcome = self.engine.lock().unwrap().handle(key, anchor.is_some());
+        log::debug!("key {key:?} anchor {anchor:?} -> {outcome:?}");
         match outcome.effect {
-            Some(Effect::Show { aux, items }) => match anchor {
-                Some(anchor) => self.overlay.send_replace(Some(Overlay { aux, items, anchor })),
+            Some(Effect::Show { chosen, aux, items }) => match anchor {
+                Some(anchor) => self.overlay.send_replace(Some(Overlay { chosen, aux, items, anchor })),
                 None => None,
             },
             Some(Effect::Hide) => self.overlay.send_replace(None),
-            Some(Effect::Commit(char)) => {
+            Some(Effect::Commit(text)) => {
                 self.overlay.send_replace(None);
                 let driver = self.clone();
-                std::thread::spawn(move || driver.platform.commit(char));
+                std::thread::spawn(move || driver.platform.commit(&text));
                 None
             }
             None => None,
